@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Rover Studio View</title>
+  <style>
+    body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    .control-panel {
+      position: absolute;
+      bottom: 30px;
+      right: 40px;
+      background: rgba(123, 123, 123, 0.95);
+      padding: 15px 20px;
+      border-radius: 10px;
+      box-shadow: 0 4px 8px rgba(0,0,0,0.4);
+      font-family: Arial, sans-serif;
+      width: 240px;
+    }
+    .control-panel h3 { text-align: center; margin-bottom: 12px; font-size: 16px; color: #000; }
+    .control { margin-bottom: 10px; }
+    label { display: block; font-weight: bold; margin-bottom: 5px; font-size: 13px; }
+    input[type="range"] { width: 100%; height: 6px; background: #000; border-radius: 3px; outline: none; }
+    input[type="range"]::-webkit-slider-thumb {
+      width: 16px; height: 16px; background: #797979; border-radius: 50%; cursor: pointer; border: 2px solid #fff;
+    }
+    select { width: 100%; padding: 4px; border-radius: 6px; border: 1px solid #aaa; }
+    #powerToggle {
+      width: 100%; padding: 8px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer;
+      background: #b33a3a; color: white;
+    }
+    #powerToggle:hover { opacity: 0.85; }
+  </style>
+</head>
+<body>
+  <div class="control-panel">
+    <h3>Rover Controls</h3>
+    <div class="control">
+      <label for="powerToggle">Power</label>
+      <button id="powerToggle">OFF</button>
+    </div>
+    <div class="control">
+      <label for="steeringSlider">Steering (Fork Direction)</label>
+      <input type="range" id="steeringSlider" min="-1" max="1" step="0.01" value="0">
+    </div>
+    <div class="control">
+      <label for="wheelSlider">Drive (Forward / Backward)</label>
+      <input type="range" id="wheelSlider" min="-1" max="1" step="0.01" value="0">
+    </div>
+    <div class="control">
+      <label for="modeSelect">Mode</label>
+      <select id="modeSelect">
+        <option value="visible">View Mode</option>
+        <option value="crab">Crab</option>
+        <option value="zero">Zero Turn</option>
+        <option value="all">All Wheel</option>
+      </select>
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+
+<script>
+
+//    const socket = io("https://eb5dcbd2b1e6.ngrok-free.app", {
+//   transports: ["websocket"],
+// });
+  const socket = io(`http://${window.location.hostname}:3000`);
+  const powerBtn = document.getElementById("powerToggle");
+  const steeringSlider = document.getElementById("steeringSlider");
+  const wheelSlider = document.getElementById("wheelSlider");
+  const modeSelect = document.getElementById("modeSelect");
+
+  let powered = false;
+  let forkAngle = 0;
+  let rotationSpeed = 0;
+  let currentMode = modeSelect.value;
+
+  function updatePowerUI(state) {
+    powerBtn.textContent = state ? "ON" : "OFF";
+    powerBtn.style.background = state ? "#4CAF50" : "#b33a3a";
+  }
+
+  function resetHomePosition() {
+    fullBikeGroup.position.set(0, 0, 0);
+    fullBikeGroup.rotation.set(0, 0, 0);
+    if(frontForkGroup) frontForkGroup.rotation.y = 0;
+    if(rearForkGroup) rearForkGroup.rotation.y = 0;
+    if(mirroredFrontFork) mirroredFrontFork.rotation.y = 0;
+    if(mirroredRearFork) mirroredRearFork.rotation.y = 0;
+    if(frontWheelPivot) frontWheelPivot.rotation.x = 0;
+    if(rearWheelPivot) rearWheelPivot.rotation.x = 0;
+    if(mirroredFrontWheel) mirroredFrontWheel.rotation.x = 0;
+    if(mirroredRearWheel) mirroredRearWheel.rotation.x = 0;
+    steeringSlider.value = 0;
+    wheelSlider.value = 0;
+    forkAngle = 0;
+    rotationSpeed = 0;
+    controls.target.set(0, 2, 0);
+    camera.position.set(0, 5, 10);
+    camera.lookAt(0, 0, 0);
+  }
+
+  powerBtn.addEventListener("click", () => {
+    powered = !powered;
+    updatePowerUI(powered);
+    socket.emit("roverAction", { type: "power", powered });
+  });
+
+  steeringSlider.addEventListener("input", e => {
+    forkAngle = parseFloat(e.target.value) * Math.PI;
+    socket.emit("roverAction", { type: "steering", forkAngle });
+  });
+
+  wheelSlider.addEventListener("input", e => {
+    rotationSpeed = parseFloat(e.target.value) * 0.1;
+    socket.emit("roverAction", { type: "wheel", rotationSpeed });
+  });
+
+  modeSelect.addEventListener("change", e => {
+    currentMode = e.target.value;
+    socket.emit("roverAction", { type: "mode", currentMode });
+    resetHomePosition(); // reset locally
+  });
+
+  socket.on("roverUpdate", data => {
+    switch(data.type) {
+      case "power":
+        powered = data.powered;
+        updatePowerUI(powered);
+        break;
+      case "steering":
+        forkAngle = data.forkAngle;
+        steeringSlider.value = (forkAngle / Math.PI).toFixed(2);
+        break;
+      case "wheel":
+        rotationSpeed = data.rotationSpeed;
+        wheelSlider.value = (rotationSpeed / 0.1).toFixed(2);
+        break;
+      case "mode":
+        currentMode = data.currentMode;
+        modeSelect.value = currentMode;
+        steeringSlider.disabled = (currentMode === "zero");
+        resetHomePosition();
+        break;
+      case "reset":
+        resetHomePosition();
+        break;
+    }
+  });
+</script>
+
+<script>
+let frontWheelPivot, rearWheelPivot;
+let mirroredFrontWheel, mirroredRearWheel;
+let frontForkGroup, rearForkGroup;
+let mirroredFrontFork, mirroredRearFork;
+
+let isPowered = false;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xa0a1a0);
+
+const aspect = window.innerWidth / window.innerHeight;
+const viewSize = 10;
+const camera = new THREE.OrthographicCamera(
+  -aspect * viewSize / 2, aspect * viewSize / 2,
+  viewSize / 2, -viewSize / 2, 0.1, 1000
+);
+camera.position.set(0, 5, 10);
+camera.lookAt(0, 0, 0);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.target.set(0, 2, 0);
+
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+scene.add(ambientLight);
+
+const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+dirLight.position.set(10, 20, 10);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.set(2048, 2048);
+dirLight.shadow.camera.left = -20;
+dirLight.shadow.camera.right = 20;
+dirLight.shadow.camera.top = 20;
+dirLight.shadow.camera.bottom = -20;
+scene.add(dirLight);
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(500, 500),
+  new THREE.ShadowMaterial({ opacity: 0.3 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.5;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const dracoLoader = new THREE.DRACOLoader();
+dracoLoader.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/libs/draco/');
+const loader = new THREE.GLTFLoader();
+loader.setDRACOLoader(dracoLoader);
+
+const bikeGroup = new THREE.Group();
+const mirroredBikeGroup = new THREE.Group();
+scene.add(bikeGroup);
+scene.add(mirroredBikeGroup);
+
+function loadForkAndWheel(callback) {
+  const forkGroup = new THREE.Group();
+  loader.load("model/fork.glb", forkGltf => {
+    const fork = forkGltf.scene;
+    fork.scale.set(4, 4, 4);
+    fork.traverse(child => { if (child.isMesh) { child.material = new THREE.MeshStandardMaterial({ color: 0x000080, metalness: 0.3, roughness: 0.6 }); child.castShadow=true; child.receiveShadow=true; }} );
+    const forkBox = new THREE.Box3().setFromObject(fork);
+    const forkCenter = forkBox.getCenter(new THREE.Vector3());
+    fork.position.sub(forkCenter);
+    forkGroup.add(fork);
+    const axlePoint = new THREE.Vector3((forkBox.min.x + forkBox.max.x)/2, forkBox.min.y, (forkBox.min.z + forkBox.max.z)/2);
+
+    loader.load("model/wheel.glb", wheelGltf => {
+      const wheel = wheelGltf.scene;
+      wheel.scale.set(4, 4, 4);
+      wheel.traverse(child => { if(child.isMesh){ child.castShadow=true; child.receiveShadow=true; }} );
+      const wheelBox = new THREE.Box3().setFromObject(wheel);
+      const wheelCenter = wheelBox.getCenter(new THREE.Vector3());
+      wheel.position.sub(wheelCenter);
+      const wheelPivot = new THREE.Group();
+      wheelPivot.position.copy(axlePoint);
+      wheelPivot.position.x += 0.25;
+      wheelPivot.position.y -= 0.01;
+      wheelPivot.add(wheel);
+      forkGroup.add(wheelPivot);
+      callback(forkGroup, wheelPivot);
+    });
+  });
+}
+
+loader.load("model/frame.glb", frameGltf => {
+  const frame = frameGltf.scene;
+  frame.scale.set(4,4,4);
+  frame.traverse(child => { if(child.isMesh){ child.material=new THREE.MeshStandardMaterial({color:0x333333,metalness:0.3,roughness:0.6}); child.castShadow=true; child.receiveShadow=true; } });
+  const frameBox = new THREE.Box3().setFromObject(frame);
+  const frameCenter = frameBox.getCenter(new THREE.Vector3());
+  frame.position.sub(frameCenter);
+  frame.position.y += 0.5;
+  bikeGroup.add(frame);
+
+  loader.load("model/body.glb", bodyGltf => {
+    const body = bodyGltf.scene;
+    body.scale.set(4,4,4);
+    body.traverse(child => { if(child.isMesh){ child.material=new THREE.MeshStandardMaterial({color:0x000080,metalness:0.4,roughness:0.5}); child.castShadow=true; child.receiveShadow=true; } });
+    body.position.set(0, frameBox.max.y + 0.7, 0);
+    body.position.z += 0.03;
+    fullBikeGroup.add(body);
+  });
+
+  loadForkAndWheel((forkGroup, wheelPivot) => {
+    frontWheelPivot = wheelPivot;
+    frontForkGroup = forkGroup;
+    forkGroup.position.set(0,-0.4,frameBox.max.y + 1.3);
+    bikeGroup.add(forkGroup);
+
+    loadForkAndWheel((rearForkG, rearWheel) => {
+      rearWheelPivot = rearWheel;
+      rearForkGroup = rearForkG;
+      rearForkGroup.position.set(0,-0.4,frameBox.min.y - 1.7);
+      bikeGroup.add(rearForkGroup);
+
+      const bikeBox = new THREE.Box3().setFromObject(bikeGroup);
+      const bikeCenter = bikeBox.getCenter(new THREE.Vector3());
+      bikeGroup.position.sub(bikeCenter);
+
+      bikeGroup.position.x = -3.35;
+      mirroredBikeGroup.position.x = 3.37;
+
+      const mirrored = bikeGroup.clone();
+      mirrored.scale.x = -1;
+      mirroredBikeGroup.add(mirrored);
+
+      mirroredFrontWheel = mirrored.children[1].children[1];
+      mirroredRearWheel = mirrored.children[2].children[1];
+      mirroredFrontFork = mirrored.children[1];
+      mirroredRearFork = mirrored.children[2];
+
+      const fullBox = new THREE.Box3().setFromObject(scene);
+      const fullCenter = fullBox.getCenter(new THREE.Vector3());
+      camera.position.set(fullCenter.x, fullCenter.y+3, fullCenter.z+10);
+      controls.target.copy(fullCenter);
+    });
+  });
+});
+
+modeSelect.addEventListener("change", e => {
+  currentMode = e.target.value;
+  steeringSlider.disabled = (currentMode === "zero");
+  resetHomePosition();
+});
+
+powerBtn.addEventListener("click", () => {
+  isPowered = !isPowered;
+  powerBtn.textContent = isPowered ? "ON" : "OFF";
+  powerBtn.style.background = isPowered ? "#4CAF50" : "#b33a3a";
+});
+
+steeringSlider.addEventListener("input", e => { forkAngle = parseFloat(e.target.value) * Math.PI; });
+wheelSlider.addEventListener("input", e => { rotationSpeed = parseFloat(e.target.value) * 0.1; });
+
+window.addEventListener("resize", () => {
+  camera.left = -aspect * viewSize / 2; camera.right = aspect * viewSize / 2;
+  camera.top = viewSize / 2; camera.bottom = -viewSize / 2;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+const fullBikeGroup = new THREE.Group();
+fullBikeGroup.add(bikeGroup);
+fullBikeGroup.add(mirroredBikeGroup);
+scene.add(fullBikeGroup);
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  if (powered && currentMode === "visible") {
+    if(frontWheelPivot) frontWheelPivot.rotation.x += rotationSpeed;
+    if(rearWheelPivot) rearWheelPivot.rotation.x += rotationSpeed;
+    if(mirroredFrontWheel) mirroredFrontWheel.rotation.x += rotationSpeed;
+    if(mirroredRearWheel) mirroredRearWheel.rotation.x += rotationSpeed;
+
+    if(frontForkGroup) frontForkGroup.rotation.y = forkAngle;
+    if(rearForkGroup) rearForkGroup.rotation.y = forkAngle;
+    if(mirroredFrontFork) mirroredFrontFork.rotation.y = -forkAngle;
+    if(mirroredRearFork) mirroredRearFork.rotation.y = -forkAngle;
+  }
+
+  if (powered && currentMode === "crab") {
+    if(frontWheelPivot) frontWheelPivot.rotation.x += rotationSpeed;
+    if(rearWheelPivot) rearWheelPivot.rotation.x += rotationSpeed;
+    if(mirroredFrontWheel) mirroredFrontWheel.rotation.x += rotationSpeed;
+    if(mirroredRearWheel) mirroredRearWheel.rotation.x += rotationSpeed;
+
+    if(frontForkGroup) frontForkGroup.rotation.y = forkAngle;
+    if(rearForkGroup) rearForkGroup.rotation.y = forkAngle;
+    if(mirroredFrontFork) mirroredFrontFork.rotation.y = -forkAngle;
+    if(mirroredRearFork) mirroredRearFork.rotation.y = -forkAngle;
+
+    const moveVec = new THREE.Vector3(0,0,1);
+    moveVec.applyAxisAngle(new THREE.Vector3(0,1,0), forkAngle);
+    fullBikeGroup.position.x += moveVec.x * rotationSpeed;
+    fullBikeGroup.position.z += moveVec.z * rotationSpeed;
+  } 
+  else if (powered && currentMode === "zero") {
+    const zeroTurnAngle = Math.PI / 4;
+    const spinSpeed = Math.abs(rotationSpeed) * 0.5;
+
+    if(frontForkGroup) frontForkGroup.rotation.y = zeroTurnAngle;
+    if(rearForkGroup) rearForkGroup.rotation.y = -zeroTurnAngle;
+    if(mirroredFrontFork) mirroredFrontFork.rotation.y = zeroTurnAngle;
+    if(mirroredRearFork) mirroredRearFork.rotation.y = -zeroTurnAngle;
+
+    if(frontWheelPivot) frontWheelPivot.rotation.x -= rotationSpeed;
+    if(rearWheelPivot) rearWheelPivot.rotation.x -= rotationSpeed;
+    if(mirroredFrontWheel) mirroredFrontWheel.rotation.x += rotationSpeed;
+    if(mirroredRearWheel) mirroredRearWheel.rotation.x += rotationSpeed;
+
+    if(wheelSlider.value > 0) fullBikeGroup.rotation.y -= spinSpeed;
+    else if(wheelSlider.value < 0) fullBikeGroup.rotation.y += spinSpeed;
+  }
+
+  dirLight.position.copy(camera.position);
+  dirLight.position.y += 10;
+  dirLight.lookAt(controls.target);
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+animate();
+</script>
+</body>
+</html>
