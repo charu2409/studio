@@ -66,10 +66,10 @@
 
 <script>
 
-//    const socket = io("https://eb5dcbd2b1e6.ngrok-free.app", {
-//   transports: ["websocket"],
-// });
-  const socket = io(`http://${window.location.hostname}:3000`);
+   const socket = io("https://studio-bfpk.onrender.com", {
+   transports: ["websocket"],
+ });
+  // const socket = io(`http://${window.location.hostname}:3000`);
   const powerBtn = document.getElementById("powerToggle");
   const steeringSlider = document.getElementById("steeringSlider");
   const wheelSlider = document.getElementById("wheelSlider");
@@ -388,4 +388,5 @@ function animate() {
 animate();
 </script>
 </body>
+
 </html>
